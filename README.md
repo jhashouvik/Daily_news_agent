@@ -1,0 +1,130 @@
+# AI Daily Newspaper
+
+An automated, personalized AI news digest. The app collects recent articles from RSS/Atom feeds, filters and edits them into a newspaper, stores issues in MySQL, and can deliver them by email through Resend.
+
+## Features
+
+- Configurable RSS and Atom feeds in [`sources.yaml`](./sources.yaml).
+- Article filtering, duplicate detection, and AI-assisted summaries.
+- MySQL persistence for articles, daily issues, and email delivery status.
+- Immediate generation, preview, database-check, and scheduled modes.
+- Daily scheduling with a bounded retry window for missed or failed runs.
+
+## Requirements
+
+- Docker Desktop with Docker Compose v2.
+- An OpenAI API key and a model available to your account.
+- A Resend API key and an allowed sender address for email delivery.
+
+## Configure
+
+Create a local `.env` from the placeholder template, then edit it:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+If `.env` already exists, edit it instead of overwriting it. Set at least:
+
+```dotenv
+OPENAI_API_KEY=your_openai_api_key
+OPENAI_MODEL=your_available_openai_model
+RESEND_API_KEY=your_resend_api_key
+EMAIL_FROM=onboarding@resend.dev
+EMAIL_TO=you@example.com
+
+DB_PASSWORD=use_a_long_random_app_password
+MYSQL_ROOT_PASSWORD=use_a_different_long_random_root_password
+```
+
+`onboarding@resend.dev` is suitable only for Resend's permitted test recipients. For other recipients, verify a domain with Resend and use a sender on that domain. `EMAIL_TO` must be a single address.
+
+The Compose setup connects the app to MySQL using `DB_HOST=mysql` and `DB_PORT=3306`. MySQL is also published to `127.0.0.1:3307` for tools running on your computer.
+
+Keep `.env` private and never commit API keys or passwords. The `.env.example` file contains placeholders only.
+
+## Run with Docker Compose
+
+From the project directory:
+
+```powershell
+docker compose config --quiet
+docker compose build agent
+docker compose up -d mysql
+docker compose run --rm agent python main.py --check-db
+```
+
+To generate and send one issue immediately:
+
+```powershell
+docker compose run --build --rm agent python main.py --run-now
+```
+
+This uses OpenAI and sends a real email to `EMAIL_TO`. Check the command output and the recipient's inbox (including spam).
+
+To run the daily scheduler in the background:
+
+```powershell
+docker compose up --build -d
+docker compose logs -f agent
+```
+
+The scheduler uses `TIMEZONE`, `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE`. On startup it also checks whether today's scheduled run is due or needs recovery. Stop the services with:
+
+```powershell
+docker compose down
+```
+
+This keeps the MySQL data volume. `docker compose down -v` deletes it.
+
+## CLI modes
+
+Run a mode in a one-off container with `docker compose run --rm agent python main.py <mode>`:
+
+| Mode | Behavior |
+| --- | --- |
+| `--check-db` | Connects to MySQL and initializes the schema. |
+| `--preview` | Generates a live issue without sending email. Requires OpenAI and MySQL. |
+| `--run-now` | Generates and sends today's issue immediately. |
+| `--sample` | Renders fictional sample content without API or database access. |
+
+The app intentionally stores at most one issue per configured local calendar day and prevents duplicate deliveries. If an issue has already been generated or sent today, `--run-now` may reuse it or skip sending; it will not force a fresh issue from changed feeds. A fresh daily issue is generated on the next local date.
+
+## Update and check news feeds
+
+Edit [`sources.yaml`](./sources.yaml). To check the configured feeds without calling OpenAI or sending email, rebuild the image and run:
+
+```powershell
+docker compose run --build --rm --no-deps agent python -c "from datetime import datetime, timezone; from config import Settings; from services.news_collector import collect_articles; articles = collect_articles(Settings.load(), datetime.now(timezone.utc)); print('Fetched articles:', len(articles))"
+```
+
+The output reports matching entry counts per source. A source may be reachable but have no entries inside the configured time window. This check does not create or send a newspaper.
+
+## Configuration
+
+The main settings are in `.env`; values not shown there use defaults from [`config.py`](./config.py) and [`docker-compose.yml`](./docker-compose.yml).
+
+| Variable | Purpose |
+| --- | --- |
+| `OPENAI_API_KEY` | OpenAI API credential for live editing. |
+| `OPENAI_MODEL` | Model name available to your OpenAI account. |
+| `RESEND_API_KEY` | Resend API credential for email. |
+| `EMAIL_FROM` / `EMAIL_TO` | Sender and single recipient address. |
+| `DB_PASSWORD` | Password for the app's MySQL user. |
+| `MYSQL_ROOT_PASSWORD` | Separate MySQL root password. |
+| `TIMEZONE` | Local timezone used for the issue date and schedule. |
+| `SCHEDULE_HOUR` / `SCHEDULE_MINUTE` | Daily send time in that timezone. |
+| `NEWS_INTERESTS` | Topics used to personalize article selection. |
+| `SOURCES_FILE` | RSS/Atom source configuration; defaults to `sources.yaml`. |
+
+MySQL initializes its users and passwords when its data volume is first created. Changing the password in `.env` later does not update an existing database volume.
+
+## Development
+
+Install development dependencies and run the test suite:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
