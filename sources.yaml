@@ -1,0 +1,41 @@
+# RSS / Atom endpoints. Edit this list to add your preferred sources.
+sources:
+  - name: OpenAI News
+    url: https://openai.com/news/rss.xml
+  - name: Google DeepMind
+    url: https://deepmind.google/blog/rss.xml
+  - name: Hugging Face
+    url: https://huggingface.co/blog/feed.xml
+  - name: TechCrunch AI
+    url: https://techcrunch.com/category/artificial-intelligence/feed/
+  - name: The Verge AI
+    url: https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
+  - name: arXiv AI
+    url: https://rss.arxiv.org/rss/cs.AI
+  - name: Simon Willison
+    url: https://simonwillison.net/atom/everything/
+
+
+  # Azure and Microsoft
+  - name: Azure Updates
+    url: https://www.microsoft.com/releasecommunications/api/v2/azure/rss
+  - name: Azure Blog
+    url: https://azure.microsoft.com/en-us/blog/feed/
+  - name: Microsoft Foundry Blog
+    url: https://devblogs.microsoft.com/foundry/feed/
+  - name: Azure DevOps Blog
+    url: https://devblogs.microsoft.com/devops/feed/
+  - name: Microsoft AI News
+    url: https://news.microsoft.com/source/topics/ai/feed/
+
+  # AI labs and cloud
+  - name: Google Research
+    url: https://research.google/blog/rss/
+  - name: Google AI
+    url: https://blog.google/innovation-and-ai/technology/ai/rss/
+  - name: AWS Machine Learning
+    url: https://aws.amazon.com/blogs/machine-learning/feed/
+
+  # Trending
+  - name: Hacker News AI
+    url: https://hnrss.org/newest?q=AI&points=100

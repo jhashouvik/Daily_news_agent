@@ -1,0 +1,241 @@
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import agent
+from config import Settings
+from models import Article, EditorialSelection, Category
+from sample import sample_stories, SAMPLE_DATE
+from scheduler import is_due
+from services.ai_editor import validate_selection
+from services.email_service import EmailError
+from services.news_collector import canonical_url, parse_feed
+from services.news_filter import select_candidates
+from services.newspaper_generator import render_newspaper
+
+NOW = datetime(2026, 12, 20, 8, tzinfo=timezone.utc)
+
+
+def make_settings(tmp_path):
+    return replace(Settings.load(), timezone=ZoneInfo("Asia/Kolkata"),
+                   schedule_hour=7, schedule_minute=0, catchup_hours=8,
+                   email_to="reader@example.com", email_from="sender@example.com",
+                   resend_api_key="fake", openai_api_key="fake",
+                   max_articles=12, max_candidates=45, min_candidates=2,
+                   preview_path=tmp_path / "preview.html")
+
+
+def test_url_normalisation():
+    assert canonical_url("https://Example.COM/news?id=2&utm_source=feed#x") == "https://example.com/news?id=2"
+    assert canonical_url("javascript:alert(1)") is None
+    assert canonical_url("https://a:b@example.com/x") is None
+
+
+def test_rss_parser_drops_old_and_missing_dates():
+    feed = b"""<?xml version="1.0"?>
+    <rss version="2.0"><channel><title>Sample</title>
+    <item><title>New AI development</title><link>https://example.com/new</link>
+    <description>&lt;p&gt;Useful summary&lt;/p&gt;&lt;script&gt;evil()&lt;/script&gt;</description>
+    <pubDate>Sat, 19 Dec 2026 20:00:00 GMT</pubDate></item>
+    <item><title>Old article</title><link>https://example.com/old</link>
+    <pubDate>Fri, 18 Dec 2026 09:00:00 GMT</pubDate></item>
+    <item><title>No date</title><link>https://example.com/undated</link></item>
+    </channel></rss>"""
+    results = parse_feed(feed, "Fixture", NOW, 24)
+    assert len(results) == 1
+    assert results[0].excerpt == "Useful summary"
+    assert results[0].published_at.tzinfo == timezone.utc
+
+
+def test_dedup_and_quiet_day_fallback():
+    a = Article("a", "A new framework to build AI agents", "https://a.com/1", "description", NOW)
+    b = Article("b", "A new framework to build AI agents!", "https://b.com/1", "description", NOW)
+    c = Article("c", "A separate new release", "https://c.com/1", "description", NOW - timedelta(hours=30))
+    d = Article("d", "Already sent", "https://d.com/1", "description", NOW)
+    results = select_candidates([a, b, c, d], [{"url": d.url, "title": d.title}], NOW, 24, 2, 12)
+    assert results == [a, c]
+
+
+def test_no_fallback_when_recent_articles_sufficient():
+    a = Article("a", "New story", "https://a.com/1", "", NOW)
+    b = Article("b", "Old story", "https://b.com/1", "", NOW - timedelta(hours=48))
+    assert select_candidates([a, b], [], NOW, 24, 1, 12) == [a]
+
+
+def test_editor_grounding_and_invalid_ids():
+    item = dict(id=7, source="Source", title="Title", url="https://example.com/story",
+                excerpt="Description", published_at=NOW)
+    draft = dict(article_ids=[7], category=Category.RESEARCH.value, headline="A study",
+                 summary="Summary", why_it_matters="Useful", importance_score=9)
+    stories = validate_selection(EditorialSelection.model_validate({"stories": [draft]}), [item], 12)
+    assert stories[0].sources[0].url == item["url"]
+    with pytest.raises(ValueError):
+        validate_selection(EditorialSelection.model_validate({"stories": [dict(draft, article_ids=[55])]}),
+                           [item], 12)
+    with pytest.raises(ValueError):
+        validate_selection(EditorialSelection.model_validate({"stories": [draft, draft]}), [item], 12)
+    with pytest.raises(ValueError):
+        validate_selection(EditorialSelection.model_validate({"stories": [dict(draft, importance_score=99)]}),
+                           [item], 12)
+
+
+def test_html_template_and_plain_text():
+    subject, html, text = render_newspaper(SAMPLE_DATE, sample_stories(), sample=True)
+    assert "[SAMPLE]" in subject
+    assert "Sample edition" in html
+    assert "Research Spotlight" in html
+    assert "https://arxiv.org/" in text
+    assert "https://arxiv.org/" in html
+    # All model-supplied markup is escaped by Jinja.
+    stories = [replace(sample_stories()[0], headline='<script>alert(1)</script>')]
+    _, html, _ = render_newspaper(SAMPLE_DATE, stories)
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" in html
+
+
+def test_local_scheduler_and_catch_up(tmp_path):
+    settings = make_settings(tmp_path)
+    assert is_due(settings, datetime(2026, 12, 20, 1, 30, tzinfo=timezone.utc))  # 7 IST
+    assert not is_due(settings, datetime(2026, 12, 20, 1, 29, tzinfo=timezone.utc))
+    assert not is_due(settings, datetime(2026, 12, 20, 10, tzinfo=timezone.utc))  # 15:30 IST
+
+
+class MemoryRepository:
+    """A test double for the repository contract; not a production datastore."""
+    def __init__(self):
+        self.issue = None
+        self.delivery = None
+        self.can_lock = True
+
+    @contextmanager
+    def workflow_lock(self):
+        yield self.can_lock
+
+    def issue_for_date(self, issue_date):
+        return self.issue
+
+    def prior_articles(self, now):
+        return []
+
+    def upsert_articles(self, articles):
+        return [dict(id=i+1, source=a.source, title=a.title, url=a.url, excerpt=a.excerpt,
+                     published_at=a.published_at) for i, a in enumerate(articles)]
+
+    def save_issue(self, issue_date, subject, html, text, stories):
+        self.issue = dict(id=1, issue_date=issue_date, issue_key="unique-test-issue",
+                          subject=subject, html_content=html, text_content=text, story_count=len(stories))
+        return self.issue
+
+    def find_delivery(self, issue_id, recipient):
+        return self.delivery
+
+    def get_or_create_delivery(self, issue, recipient, sender):
+        if not self.delivery:
+            self.delivery = dict(id=1, recipient=recipient, sender=sender, status="pending",
+                                 first_attempt_at=None, idempotency_key="stable-test-key", attempts=0)
+        return self.delivery
+
+    def record_attempt(self, delivery_id):
+        self.delivery["attempts"] += 1
+        self.delivery["status"] = "pending"
+        self.delivery["first_attempt_at"] = self.delivery["first_attempt_at"] or datetime.now(timezone.utc)
+
+    def record_failed(self, delivery_id, error):
+        self.delivery["status"] = "failed"
+
+    def record_accepted(self, delivery_id, provider_id):
+        self.delivery.update(status="accepted", provider_message_id=provider_id)
+
+    def require_review(self, delivery_id):
+        self.delivery["status"] = "review_required"
+
+
+@pytest.fixture
+def pipeline(monkeypatch, tmp_path):
+    settings = make_settings(tmp_path)
+    repo = MemoryRepository()
+    collector = Mock(return_value=[Article("a", "New AI research", "https://example.com/a", "summary", NOW)])
+    editor = Mock(return_value=sample_stories()[:1])
+    sender = Mock(return_value="email-1")
+    monkeypatch.setattr(agent, "collect_articles", collector)
+    monkeypatch.setattr(agent, "edit_news", editor)
+    monkeypatch.setattr(agent, "send_email", sender)
+    return settings, repo, collector, editor, sender
+
+
+def test_preview_then_send_then_no_duplicate(pipeline):
+    settings, repo, collector, editor, sender = pipeline
+    assert agent.run_pipeline(settings, repo, NOW, send=False) == "preview"
+    assert settings.preview_path.exists()
+    sender.assert_not_called()
+    assert agent.run_pipeline(settings, repo, NOW, send=True) == "sent"
+    assert agent.run_pipeline(settings, repo, NOW, send=True) == "already_sent"
+    collector.assert_called_once()
+    editor.assert_called_once()
+    sender.assert_called_once()
+
+
+def test_failed_delivery_reuses_saved_issue_and_key(pipeline):
+    settings, repo, collector, editor, sender = pipeline
+    sender.side_effect = [EmailError("simulated timeout"), "email-2"]
+    with pytest.raises(EmailError):
+        agent.run_pipeline(settings, repo, NOW, send=True)
+    assert repo.delivery["status"] == "failed"
+    saved = repo.issue
+    assert agent.run_pipeline(settings, repo, NOW, send=True) == "sent"
+    assert repo.issue is saved
+    assert repo.delivery["attempts"] == 2
+    assert repo.delivery["idempotency_key"] == "stable-test-key"
+    editor.assert_called_once()
+
+
+def test_expired_ambiguous_send_requires_review(pipeline):
+    settings, repo, collector, editor, sender = pipeline
+    assert agent.run_pipeline(settings, repo, NOW, send=False) == "preview"
+    delivery = repo.get_or_create_delivery(repo.issue, settings.email_to, settings.email_from)
+    delivery["first_attempt_at"] = datetime.now(timezone.utc) - timedelta(hours=24)
+    assert agent.run_pipeline(settings, repo, NOW, send=True) == "review_required"
+    sender.assert_not_called()
+
+
+def test_concurrent_run_skips_and_no_news_skips(pipeline):
+    settings, repo, collector, editor, sender = pipeline
+    repo.can_lock = False
+    assert agent.run_pipeline(settings, repo, NOW, send=True) == "busy"
+    collector.assert_not_called()
+    repo.can_lock = True
+    collector.return_value = []
+    assert agent.run_pipeline(settings, repo, NOW, send=True) == "no_news"
+    sender.assert_not_called()
+
+
+def test_database_schema_initialisation_has_four_create_statements():
+    from database.connection import initialise_schema
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    initialise_schema(connection)
+    assert cursor.execute.call_count == 4
+    assert all("CREATE TABLE IF NOT EXISTS" in call.args[0] for call in cursor.execute.call_args_list)
+
+
+def test_email_request_uses_saved_body_and_idempotency(monkeypatch):
+    import httpx
+    from services import email_service
+    request = Mock(return_value=httpx.Response(200, json={"id":"accepted-1"}))
+    client = Mock()
+    client.__enter__ = Mock(return_value=client)
+    client.__exit__ = Mock(return_value=False)
+    client.post = request
+    monkeypatch.setattr(email_service.httpx, "Client", lambda **kwargs: client)
+    delivery = {"idempotency_key":"stable","sender":"sender@example.com","recipient":"reader@example.com"}
+    issue = {"subject":"Daily","html_content":"<p>News</p>","text_content":"News"}
+    assert email_service.send_email("test-key", delivery, issue) == "accepted-1"
+    assert request.call_args.kwargs["headers"]["Idempotency-Key"] == "stable"
+    assert request.call_args.kwargs["json"]["html"] == issue["html_content"]
+    request.return_value = httpx.Response(403, json={"message":"bad sender"})
+    with pytest.raises(EmailError):
+        email_service.send_email("test-key", delivery, issue)
