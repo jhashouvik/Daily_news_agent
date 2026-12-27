@@ -2,7 +2,7 @@
 import argparse
 import logging
 
-from agent import run_agent
+from agent import run_agent, run_test_send
 from config import Settings
 from database.connection import database_session, initialise_schema
 from sample import SAMPLE_DATE, sample_stories
@@ -16,6 +16,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="AI Daily Newspaper Agent")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--run-now", action="store_true", help="Generate and send today's issue immediately")
+    modes.add_argument("--test-send", action="store_true",
+                       help="Generate a fresh issue from current feeds and send a test email")
     modes.add_argument("--preview", action="store_true", help="Generate and save today's live issue without emailing")
     modes.add_argument("--sample", action="store_true", help="Render fictional sample without API or database access")
     modes.add_argument("--check-db", action="store_true", help="Connect to MySQL and initialise the schema")
@@ -33,6 +35,9 @@ def main() -> int:
             write_preview(settings.preview_path, html)
             log.info("Offline sample saved: %s", settings.preview_path)
             return 0
+        if args.test_send:
+            status = run_test_send(settings)
+            return 0 if status == "test_sent" else 1
         if args.run_now or args.preview:
             status = run_agent(settings, send=not args.preview)
             return 1 if status == "review_required" else 0

@@ -179,6 +179,34 @@ def test_preview_then_send_then_no_duplicate(pipeline):
     sender.assert_called_once()
 
 
+def test_test_send_fetches_and_emails_fresh_issue_each_time(pipeline):
+    settings, repo, collector, editor, sender = pipeline
+    collector.return_value = [
+        Article("slow source", "A recent source update", "https://example.com/slow",
+                "summary", NOW - timedelta(days=2))
+    ]
+    daily_issue = dict(id=1, issue_date=NOW.date(), issue_key="daily-issue",
+                       subject="Daily", html_content="<p>Daily</p>", text_content="Daily",
+                       story_count=1)
+    daily_delivery = dict(id=1, recipient=settings.email_to, sender=settings.email_from,
+                          status="accepted", idempotency_key="daily-key")
+    repo.issue = daily_issue
+    repo.delivery = daily_delivery
+
+    assert agent.run_test_pipeline(settings, repo, NOW) == "test_sent"
+    assert agent.run_test_pipeline(settings, repo, NOW) == "test_sent"
+
+    assert collector.call_count == 2
+    assert all(call.args[0].fallback_hours == 72 for call in collector.call_args_list)
+    assert editor.call_count == 2
+    assert sender.call_count == 2
+    assert repo.issue is daily_issue
+    assert repo.delivery is daily_delivery
+    first_delivery = sender.call_args_list[0].args[1]
+    second_delivery = sender.call_args_list[1].args[1]
+    assert first_delivery["idempotency_key"] != second_delivery["idempotency_key"]
+
+
 def test_failed_delivery_reuses_saved_issue_and_key(pipeline):
     settings, repo, collector, editor, sender = pipeline
     sender.side_effect = [EmailError("simulated timeout"), "email-2"]

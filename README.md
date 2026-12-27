@@ -63,6 +63,14 @@ docker compose run --build --rm agent python main.py --run-now
 
 This uses OpenAI and sends a real email to `EMAIL_TO`. Check the command output and the recipient's inbox (including spam).
 
+To generate a fresh issue from the current feeds and send a test email, even if today's regular issue was already sent:
+
+```powershell
+docker compose run --build --rm agent python main.py --test-send
+```
+
+Test-send checks up to 72 hours of feed history. Each invocation attempts to send a new real email to `EMAIL_TO`, calls OpenAI, and may incur API costs. It does not replace or mark the regular daily issue as sent. No email is sent if there are no qualifying stories or another workflow is active. If the send reports an ambiguous timeout, check Resend before running it again.
+
 To run the daily scheduler in the background:
 
 ```powershell
@@ -87,9 +95,10 @@ Run a mode in a one-off container with `docker compose run --rm agent python mai
 | `--check-db` | Connects to MySQL and initializes the schema. |
 | `--preview` | Generates a live issue without sending email. Requires OpenAI and MySQL. |
 | `--run-now` | Generates and sends today's issue immediately. |
+| `--test-send` | Checks up to 72 hours of feed history and sends a fresh test issue on every invocation. |
 | `--sample` | Renders fictional sample content without API or database access. |
 
-The app intentionally stores at most one issue per configured local calendar day and prevents duplicate deliveries. If an issue has already been generated or sent today, `--run-now` may reuse it or skip sending; it will not force a fresh issue from changed feeds. A fresh daily issue is generated on the next local date.
+The regular app intentionally stores at most one issue per configured local calendar day and prevents duplicate deliveries. If an issue has already been generated or sent today, `--run-now` may reuse it or skip sending; it will not force a fresh issue from changed feeds. Use `--test-send` for deliberate repeatable tests; its 72-hour window does not change the regular schedule's configured freshness limits. A fresh regular daily issue is generated on the next local date.
 
 ## Update and check news feeds
 
@@ -125,6 +134,8 @@ MySQL initializes its users and passwords when its data volume is first created.
 Install development dependencies and run the test suite:
 
 ```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-dev.txt
 python -m pytest
 ```

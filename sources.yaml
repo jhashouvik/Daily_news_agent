@@ -38,4 +38,4 @@ sources:
 
   # Trending
   - name: Hacker News AI
-    url: https://hnrss.org/newest?q=AI&points=100
+    url: https://thehackernews.com/feeds/posts/default/-/artificial%20intelligence?alt=rss

@@ -1,6 +1,8 @@
 """Orchestrate the whole collect -> edit -> render -> persist -> send workflow."""
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 import logging
+import uuid
 
 from config import Settings
 from database.connection import database_session, initialise_schema
@@ -12,6 +14,7 @@ from services.newspaper_generator import render_newspaper, write_preview
 from services.email_service import send_email, EmailError
 
 log = logging.getLogger(__name__)
+TEST_SEND_WINDOW_HOURS = 72
 
 def send_saved_issue(settings: Settings, repository: Repository, issue: dict, now: datetime) -> str:
     delivery = repository.get_or_create_delivery(issue, settings.email_to, settings.email_from)
@@ -96,6 +99,54 @@ def run_pipeline(settings: Settings, repository: Repository, now: datetime, send
             log.info("Preview mode — no email sent")
             return "preview"
         return send_saved_issue(settings, repository, issue, datetime.now(timezone.utc))
+
+
+def run_test_pipeline(settings: Settings, repository: Repository, now: datetime) -> str:
+    issue_date = now.astimezone(settings.timezone).date()
+    with repository.workflow_lock() as acquired:
+        if not acquired:
+            log.info("Another manual or scheduled run is already active; skipping test send")
+            return "busy"
+
+        log.info("Generating a fresh test edition for %s (last %d hours)",
+                 issue_date, TEST_SEND_WINDOW_HOURS)
+        feed_settings = replace(settings, fallback_hours=TEST_SEND_WINDOW_HOURS)
+        fetched = collect_articles(feed_settings, now)
+        candidates = select_candidates(fetched, [], now,
+                                       TEST_SEND_WINDOW_HOURS, settings.min_candidates,
+                                       settings.max_candidates)
+        log.info("Filtered to %d test candidates (from %d)", len(candidates), len(fetched))
+        if not candidates:
+            log.info("No new qualifying stories; no test email sent")
+            return "no_news"
+
+        stored = repository.upsert_articles(candidates)
+        log.info("Stored %d article records in MySQL", len(stored))
+        stories = edit_news(settings, stored, [])
+        if not stories:
+            log.info("The AI editor found no suitable stories; no test email sent")
+            return "no_news"
+
+        subject, html, text = render_newspaper(issue_date, stories)
+        delivery = {
+            "idempotency_key": str(uuid.uuid4()),
+            "sender": settings.email_from,
+            "recipient": settings.email_to,
+        }
+        issue = {"subject": subject, "html_content": html, "text_content": text}
+        send_email(settings.resend_api_key, delivery, issue)
+        log.info("Fresh test email accepted by Resend")
+        return "test_sent"
+
+
+def run_test_send(settings: Settings, now: datetime | None = None) -> str:
+    settings.validate_live(send=True)
+    now = now or datetime.now(timezone.utc)
+    with database_session(settings) as connection:
+        initialise_schema(connection)
+        status = run_test_pipeline(settings, Repository(connection), now)
+    log.info("Test workflow finished: %s", status)
+    return status
 
 
 def run_agent(settings: Settings, send: bool = True, now: datetime | None = None) -> str:
