@@ -15,6 +15,7 @@ from services.email_service import send_email, EmailError
 
 log = logging.getLogger(__name__)
 TEST_SEND_WINDOW_HOURS = 72
+DATA_RETENTION_DAYS = 7
 
 def send_saved_issue(settings: Settings, repository: Repository, issue: dict, now: datetime) -> str:
     delivery = repository.get_or_create_delivery(issue, settings.email_to, settings.email_from)
@@ -147,6 +148,29 @@ def run_test_send(settings: Settings, now: datetime | None = None) -> str:
         status = run_test_pipeline(settings, Repository(connection), now)
     log.info("Test workflow finished: %s", status)
     return status
+
+
+def run_retention_cleanup(settings: Settings, now: datetime | None = None) -> str:
+    now = now or datetime.now(timezone.utc)
+    cutoff_issue_date = (
+        now.astimezone(settings.timezone).date() - timedelta(days=DATA_RETENTION_DAYS)
+    )
+    cutoff_published_at = now - timedelta(days=DATA_RETENTION_DAYS)
+    with database_session(settings) as connection:
+        initialise_schema(connection)
+        repository = Repository(connection)
+        with repository.workflow_lock() as acquired:
+            if not acquired:
+                log.info("Another workflow is active; skipping retention cleanup")
+                return "busy"
+            deleted = repository.delete_expired_data(cutoff_issue_date, cutoff_published_at)
+    log.info(
+        "Retention cleanup deleted %d newspaper links, %d newspapers, "
+        "and %d unreferenced articles",
+        deleted["newspaper_articles"], deleted["newspapers"],
+        deleted["articles"],
+    )
+    return "cleanup_complete"
 
 
 def run_agent(settings: Settings, send: bool = True, now: datetime | None = None) -> str:

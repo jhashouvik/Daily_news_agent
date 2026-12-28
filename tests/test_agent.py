@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import agent
+import scheduler as scheduler_module
 from config import Settings
+from database.repository import Repository
 from models import Article, EditorialSelection, Category
 from sample import sample_stories, SAMPLE_DATE
 from scheduler import is_due
@@ -103,6 +105,52 @@ def test_local_scheduler_and_catch_up(tmp_path):
     assert is_due(settings, datetime(2026, 12, 20, 1, 30, tzinfo=timezone.utc))  # 7 IST
     assert not is_due(settings, datetime(2026, 12, 20, 1, 29, tzinfo=timezone.utc))
     assert not is_due(settings, datetime(2026, 12, 20, 10, tzinfo=timezone.utc))  # 15:30 IST
+
+
+def test_weekly_retention_job_is_scheduled(monkeypatch, tmp_path):
+    jobs = []
+
+    class FakeScheduler:
+        running = False
+
+        def __init__(self, timezone):
+            pass
+
+        def add_job(self, function, trigger, **kwargs):
+            jobs.append((function, trigger, kwargs))
+
+        def start(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(scheduler_module, "BlockingScheduler", FakeScheduler)
+    monkeypatch.setattr(scheduler_module, "is_due", lambda settings, now: False)
+
+    settings = replace(
+        make_settings(tmp_path),
+        retention_cleanup_day_of_week="fri",
+        retention_cleanup_hour=4,
+    )
+    scheduler_module.start_scheduler(settings)
+
+    cleanup_job = next(job for job in jobs if job[2]["id"] == "weekly_retention_cleanup")
+    assert cleanup_job[1] == "cron"
+    assert cleanup_job[2]["day_of_week"] == "fri"
+    assert cleanup_job[2]["hour"] == 4
+    assert cleanup_job[2]["minute"] == 0
+
+
+def test_retention_schedule_environment_values(monkeypatch):
+    monkeypatch.setenv("RETENTION_CLEANUP_DAY_OF_WEEK", "fri")
+    monkeypatch.setenv("RETENTION_CLEANUP_HOUR", "4")
+    settings = Settings.load()
+    assert settings.retention_cleanup_day_of_week == "fri"
+    assert settings.retention_cleanup_hour == 4
+
+
+def test_invalid_retention_cleanup_day_is_rejected(monkeypatch):
+    monkeypatch.setenv("RETENTION_CLEANUP_DAY_OF_WEEK", "funday")
+    with pytest.raises(ValueError, match="RETENTION_CLEANUP_DAY_OF_WEEK"):
+        Settings.load()
 
 
 class MemoryRepository:
@@ -250,6 +298,38 @@ def test_database_index_initialisation_creates_expected_indexes():
     database.newspapers.create_index.assert_called_once()
     assert database.newspaper_articles.create_index.call_count == 2
     assert database.email_deliveries.create_index.call_count == 2
+
+
+def test_retention_cleanup_removes_expired_issue_data_and_keeps_referenced_articles():
+    from bson import ObjectId
+
+    database = MagicMock()
+    old_issue_id = ObjectId()
+    retained_article_id = ObjectId()
+    database.newspapers.find.return_value = [{"_id": old_issue_id}]
+    database.newspaper_articles.distinct.return_value = [retained_article_id]
+    database.newspaper_articles.delete_many.return_value.deleted_count = 3
+    database.newspapers.delete_many.return_value.deleted_count = 1
+    database.articles.delete_many.return_value.deleted_count = 4
+    repository = Repository(database)
+    cutoff_date = NOW.date() - timedelta(days=7)
+    cutoff_timestamp = NOW - timedelta(days=7)
+
+    deleted = repository.delete_expired_data(cutoff_date, cutoff_timestamp)
+
+    assert deleted == {
+        "newspaper_articles": 3,
+        "newspapers": 1,
+        "articles": 4,
+    }
+    database.email_deliveries.delete_many.assert_not_called()
+    database.newspaper_articles.delete_many.assert_called_once_with(
+        {"newspaper_id": {"$in": [old_issue_id]}}
+    )
+    database.articles.delete_many.assert_called_once_with({
+        "published_at": {"$lt": cutoff_timestamp.replace(tzinfo=None)},
+        "_id": {"$nin": [retained_article_id]},
+    })
 
 
 def test_email_request_uses_saved_body_and_idempotency(monkeypatch):

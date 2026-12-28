@@ -105,6 +105,35 @@ class Repository:
             })
         return result
 
+    def delete_expired_data(self, cutoff_issue_date: date, cutoff_published_at: datetime):
+        old_issues = list(self.db.newspapers.find(
+            {"issue_date": {"$lt": cutoff_issue_date.isoformat()}},
+            {"_id": 1},
+        ))
+        old_issue_ids = [issue["_id"] for issue in old_issues]
+
+        deleted_links = 0
+        deleted_newspapers = 0
+        if old_issue_ids:
+            deleted_links = self.db.newspaper_articles.delete_many(
+                {"newspaper_id": {"$in": old_issue_ids}}
+            ).deleted_count
+            deleted_newspapers = self.db.newspapers.delete_many(
+                {"_id": {"$in": old_issue_ids}}
+            ).deleted_count
+
+        retained_article_ids = self.db.newspaper_articles.distinct("article_id")
+        deleted_articles = self.db.articles.delete_many({
+            "published_at": {"$lt": utc_naive(cutoff_published_at)},
+            "_id": {"$nin": retained_article_ids},
+        }).deleted_count
+
+        return {
+            "newspaper_articles": deleted_links,
+            "newspapers": deleted_newspapers,
+            "articles": deleted_articles,
+        }
+
     def issue_for_date(self, issue_date: date):
         document = self.db.newspapers.find_one({"issue_date": issue_date.isoformat()})
         return self._document(document)

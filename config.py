@@ -35,6 +35,8 @@ class Settings:
     timezone: ZoneInfo
     schedule_hour: int
     schedule_minute: int
+    retention_cleanup_day_of_week: str
+    retention_cleanup_hour: int
     retry_minutes: int
     catchup_hours: int
     news_interests: str
@@ -63,6 +65,8 @@ class Settings:
             timezone=ZoneInfo(read("TIMEZONE", "Asia/Kolkata")),
             schedule_hour=number("SCHEDULE_HOUR", 7, 0, 23),
             schedule_minute=number("SCHEDULE_MINUTE", 0, 0, 59),
+            retention_cleanup_day_of_week=read("RETENTION_CLEANUP_DAY_OF_WEEK", "sun").lower(),
+            retention_cleanup_hour=number("RETENTION_CLEANUP_HOUR", 2, 0, 23),
             retry_minutes=number("RETRY_MINUTES", 30, 5, 120),
             catchup_hours=number("CATCHUP_HOURS", 8, 1, 23),
             news_interests=read("NEWS_INTERESTS", "AI, LLMs, agents, developer tools, AI research"),
@@ -75,6 +79,13 @@ class Settings:
             sources_file=path("SOURCES_FILE", "sources.yaml"),
             preview_path=path("PREVIEW_PATH", "output/newspaper.html"),
         )
+        if settings.retention_cleanup_day_of_week not in {
+            "mon", "tue", "wed", "thu", "fri", "sat", "sun",
+        }:
+            raise ValueError(
+                "RETENTION_CLEANUP_DAY_OF_WEEK must be one of "
+                "mon, tue, wed, thu, fri, sat, sun"
+            )
         if settings.fallback_hours < settings.lookback_hours:
             raise ValueError("FALLBACK_HOURS must be at least LOOKBACK_HOURS")
         if settings.max_articles > settings.max_candidates:

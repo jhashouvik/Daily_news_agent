@@ -9,6 +9,7 @@ An automated, personalized AI news digest. The app collects recent articles from
 - MongoDB persistence for articles, daily issues, and email delivery status.
 - Immediate generation, preview, database-check, and scheduled modes.
 - Daily scheduling with a bounded retry window for missed or failed runs.
+- Weekly MongoDB cleanup of old issues, article links, and unreferenced articles; email delivery history is retained.
 
 ## Requirements
 
@@ -78,7 +79,7 @@ docker compose up --build -d
 docker compose logs -f agent
 ```
 
-The scheduler uses `TIMEZONE`, `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE`. On startup it also checks whether today's scheduled run is due or needs recovery. Stop the services with:
+The scheduler uses `TIMEZONE`, `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE`. On startup it also checks whether today's scheduled run is due or needs recovery. It deletes records older than seven days on `RETENTION_CLEANUP_DAY_OF_WEEK` at `RETENTION_CLEANUP_HOUR` (minute 0) in `TIMEZONE`: old issues and their article links are removed, while old article records are removed only when no retained issue references them. Email delivery records are kept as send history, though their referenced issue may have been removed. Stories from issues older than seven days may be selected again. Stop the services with:
 
 ```powershell
 docker compose down
@@ -124,6 +125,8 @@ The main settings are in `.env`; values not shown there use defaults from [`conf
 | `DB_NAME` | MongoDB database name; defaults to `ai_newspaper`. |
 | `TIMEZONE` | Local timezone used for the issue date and schedule. |
 | `SCHEDULE_HOUR` / `SCHEDULE_MINUTE` | Daily send time in that timezone. |
+| `RETENTION_CLEANUP_DAY_OF_WEEK` | Weekly cleanup day: `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, or `sun` (default `sun`). |
+| `RETENTION_CLEANUP_HOUR` | Weekly cleanup hour from 0 to 23 in `TIMEZONE` (default `2`; runs at minute 0). |
 | `NEWS_INTERESTS` | Topics used to personalize article selection. |
 | `SOURCES_FILE` | RSS/Atom source configuration; defaults to `sources.yaml`. |
 

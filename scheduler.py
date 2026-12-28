@@ -4,7 +4,7 @@ import logging
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from agent import run_agent
+from agent import run_agent, run_retention_cleanup
 from config import Settings
 
 log = logging.getLogger(__name__)
@@ -28,14 +28,33 @@ def start_scheduler(settings: Settings) -> None:
             # A failed API/DB call must not terminate the long-running scheduler.
             log.exception("Scheduled workflow failed; recovery check will retry within today's catch-up window")
 
+    def cleanup_weekly():
+        try:
+            run_retention_cleanup(settings)
+        except Exception:
+            log.exception("Weekly MongoDB retention cleanup failed")
+
     scheduler = BlockingScheduler(timezone=settings.timezone)
     scheduler.add_job(check_today, "cron", hour=settings.schedule_hour,
                       minute=settings.schedule_minute, id="daily_edition",
                       coalesce=True, max_instances=1, misfire_grace_time=300)
     scheduler.add_job(check_today, "interval", minutes=settings.retry_minutes,
                       id="recover_today", coalesce=True, max_instances=1)
+    scheduler.add_job(
+        cleanup_weekly,
+        "cron",
+        day_of_week=settings.retention_cleanup_day_of_week,
+        hour=settings.retention_cleanup_hour,
+        minute=0,
+        id="weekly_retention_cleanup",
+        coalesce=True,
+        max_instances=1,
+    )
     log.info("Daily scheduler active: %02d:%02d %s; retry check every %d minutes",
              settings.schedule_hour, settings.schedule_minute, settings.timezone, settings.retry_minutes)
+    log.info("Weekly MongoDB retention cleanup scheduled for %s at %02d:00 %s",
+             settings.retention_cleanup_day_of_week,
+             settings.retention_cleanup_hour, settings.timezone)
     # A restart after the scheduled time should not lose today's issue.
     check_today()
     try:
