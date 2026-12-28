@@ -39,3 +39,5 @@ sources:
   # Trending
   - name: Hacker News AI
     url: https://thehackernews.com/feeds/posts/default/-/artificial%20intelligence?alt=rss
+  - name: TechGig AI
+    url: https://techgig.com/rss/ai

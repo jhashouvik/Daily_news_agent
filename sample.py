@@ -1,4 +1,4 @@
-"""Clearly marked fictional fixtures, usable without API keys or MySQL."""
+"""Clearly marked fictional fixtures, usable without API keys or MongoDB."""
 from datetime import date, datetime, timezone
 
 from models import Category, SourceLink, Story
@@ -26,6 +26,7 @@ def sample_stories() -> list[Story]:
     ]
     return [
         Story(category, headline, summary, why, 10 - i,
-              [SourceLink(i + 1, source, headline, url, datetime(2026, 12, 19, 12, tzinfo=timezone.utc))])
+              [SourceLink(str(i + 1), source, headline, url,
+                          datetime(2026, 12, 19, 12, tzinfo=timezone.utc))])
         for i, (category, headline, summary, why, source, url) in enumerate(fixtures)
     ]

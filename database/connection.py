@@ -1,8 +1,9 @@
-"""Database bootstrap and bounded retry while MySQL starts."""
+"""MongoDB bootstrap and bounded retry while the database starts."""
 from contextlib import contextmanager
 import logging
 import time
-import mysql.connector
+from pymongo import MongoClient
+from pymongo.errors import PyMongoError
 from config import ROOT, Settings
 
 log = logging.getLogger(__name__)
@@ -11,19 +12,20 @@ log = logging.getLogger(__name__)
 def connect(settings: Settings, attempts: int = 6):
     for attempt in range(1, attempts + 1):
         try:
-            conn = mysql.connector.connect(
-                host=settings.db_host, port=settings.db_port,
-                database=settings.db_name, user=settings.db_user,
-                password=settings.db_password,
-                connection_timeout=5, read_timeout=20, write_timeout=20,
-                autocommit=True, charset="utf8mb4", time_zone="+00:00",
+            client = MongoClient(
+                settings.mongo_uri,
+                serverSelectionTimeoutMS=5000,
+                connectTimeoutMS=5000,
+                socketTimeoutMS=20000,
+                retryWrites=True,
             )
-            log.info("Connected to MySQL at %s:%d", settings.db_host, settings.db_port)
-            return conn
-        except mysql.connector.Error as exc:
-            # MySQL error numbers distinguish access denied from hostname/network errors.
-            log.warning("MySQL connection failed (host=%s:%d, error=%s, attempt=%d/%d): %s",
-                        settings.db_host, settings.db_port, exc.errno, attempt, attempts, exc.msg)
+            client.admin.command("ping")
+            database = client[settings.db_name]
+            log.info("Connected to MongoDB database %s", settings.db_name)
+            return client, database
+        except PyMongoError as exc:
+            log.warning("MongoDB connection failed (database=%s, error=%s, attempt=%d/%d)",
+                        settings.db_name, type(exc).__name__, attempt, attempts)
             if attempt == attempts:
                 raise
             time.sleep(3)
@@ -31,18 +33,20 @@ def connect(settings: Settings, attempts: int = 6):
 
 @contextmanager
 def database_session(settings: Settings, attempts: int = 6):
-    conn = connect(settings, attempts)
+    client, database = connect(settings, attempts)
     try:
-        yield conn
+        yield database
     finally:
-        conn.close()
+        client.close()
 
 
-def initialise_schema(conn) -> None:
-    sql = (ROOT / "database" / "schema.sql").read_text(encoding="utf-8")
-    # Only our static schema file is split; application queries use parameters.
-    with conn.cursor() as cursor:
-        for statement in sql.split(";"):
-            if statement.strip():
-                cursor.execute(statement)
-    log.info("MySQL schema ready")
+def initialise_schema(database) -> None:
+    database.articles.create_index("url_hash", unique=True)
+    database.articles.create_index([("published_at", -1)])
+    database.newspapers.create_index("issue_date", unique=True)
+    database.newspaper_articles.create_index("newspaper_id")
+    database.newspaper_articles.create_index("article_id")
+    database.email_deliveries.create_index(
+        [("newspaper_id", 1), ("recipient", 1)], unique=True)
+    database.email_deliveries.create_index("idempotency_key", unique=True)
+    log.info("MongoDB indexes ready")

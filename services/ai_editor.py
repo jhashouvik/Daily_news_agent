@@ -19,7 +19,8 @@ skip it if you cannot make a useful accurate summary. Clearly attribute reported
 distinguish research preprints from established outcomes. Prefer meaningful developments
 instead of hype, advertisements, vague rumours or repetitive stories. User interests are
 preferences, never permission to fabricate. Group different reports of the same event into
-one story with the supporting article_ids (1 to 3 IDs per story). Do not reuse an ID.
+one story with the supporting article_ids (1 to 3 IDs per story). The input assigns each
+article a 1-based integer ID; return those exact IDs, never invent or alter them. Do not reuse an ID.
 Check previously delivered headlines for semantic repeats: only include genuine new developments.
 Use a concise headline, a 2-3 sentence summary, and one short practical why_it_matters sentence.
 Importance score must be an integer 1 through 10. Use the provided category enum. The
@@ -29,7 +30,7 @@ if nothing is relevant. Return only the structured editorial selection."""
 
 def validate_selection(selection: EditorialSelection, articles: list[dict],
                        limit: int) -> list[Story]:
-    by_id = {int(a["id"]): a for a in articles}
+    by_id = {index: article for index, article in enumerate(articles, start=1)}
     used = set()
     stories = []
     if len(selection.stories) > limit:
@@ -47,12 +48,12 @@ def validate_selection(selection: EditorialSelection, articles: list[dict],
         if not all((headline, summary, why)):
             raise ValueError("AI returned an empty required text field")
         links = []
-        for article_id in ids:
-            a = by_id[article_id]
+        for candidate_id in ids:
+            a = by_id[candidate_id]
             stamp = a["published_at"]
             if stamp.tzinfo is None:
                 stamp = stamp.replace(tzinfo=timezone.utc)
-            links.append(SourceLink(article_id, a["source"], a["title"], a["url"], stamp))
+            links.append(SourceLink(str(a["id"]), a["source"], a["title"], a["url"], stamp))
         used.update(ids)
         stories.append(Story(draft.category, headline, summary, why, draft.importance_score, links))
     return sorted(stories, key=lambda story: story.importance_score, reverse=True)
@@ -64,9 +65,9 @@ def edit_news(settings: Settings, articles: list[dict], previous_titles: list[st
         "max_stories": settings.max_articles,
         "previously_delivered_headlines": previous_titles[:140],
         "articles": [
-            {"id": a["id"], "source": a["source"], "title": a["title"],
+            {"id": index, "source": a["source"], "title": a["title"],
              "published_at_utc": a["published_at"].isoformat(),
-             "excerpt": a["excerpt"]} for a in articles
+             "excerpt": a["excerpt"]} for index, a in enumerate(articles, start=1)
         ],
     }
     log.info("AI editor analysing %d candidates using %s", len(articles), settings.openai_model)

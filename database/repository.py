@@ -1,10 +1,12 @@
-"""Plain parameterised SQL. One connection owns the workflow advisory lock."""
+"""MongoDB persistence for articles, issues, locks, and email deliveries."""
 from contextlib import contextmanager
 from datetime import date, datetime, timezone, timedelta
 import hashlib
 import uuid
 
-from models import Article, Story
+from bson import ObjectId
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 
 def utc_naive(stamp: datetime) -> datetime:
@@ -12,128 +14,194 @@ def utc_naive(stamp: datetime) -> datetime:
 
 
 class Repository:
-    def __init__(self, connection):
-        self.conn = connection
+    def __init__(self, database):
+        self.db = database
 
-    def one(self, sql, params=()):
-        with self.conn.cursor(dictionary=True, buffered=True) as cursor:
-            cursor.execute(sql, params)
-            return cursor.fetchone()
-
-    def all(self, sql, params=()):
-        with self.conn.cursor(dictionary=True, buffered=True) as cursor:
-            cursor.execute(sql, params)
-            return cursor.fetchall()
-
-    def execute(self, sql, params=()):
-        with self.conn.cursor() as cursor:
-            cursor.execute(sql, params)
-            return cursor.lastrowid
+    def _document(self, document):
+        if not document:
+            return None
+        result = dict(document)
+        result["id"] = str(result["_id"])
+        result.pop("_id", None)
+        return result
 
     @contextmanager
     def workflow_lock(self, name="ai_daily_newspaper_workflow"):
-        row = self.one("SELECT GET_LOCK(%s, 0) AS acquired", (name,))
-        acquired = row and row["acquired"] == 1
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        expires = now + timedelta(minutes=10)
+        row = self.db.workflow_locks.find_one_and_update(
+            {"_id": name, "$or": [
+                {"expires_at": {"$lte": now}},
+                {"locked": {"$ne": True}},
+            ]},
+            {"$set": {"locked": True, "expires_at": expires, "acquired_at": now}},
+            upsert=False,
+            return_document=ReturnDocument.AFTER,
+        )
+        if not row:
+            try:
+                self.db.workflow_locks.insert_one({
+                    "_id": name,
+                    "locked": True,
+                    "expires_at": expires,
+                    "acquired_at": now,
+                })
+                row = True
+            except DuplicateKeyError:
+                row = None
+        acquired = bool(row)
         try:
             yield acquired
         finally:
             if acquired:
-                self.one("SELECT RELEASE_LOCK(%s) AS released", (name,))
+                self.db.workflow_locks.delete_one({"_id": name})
 
-    @contextmanager
-    def transaction(self):
-        self.conn.start_transaction()
-        try:
-            yield
-            self.conn.commit()
-        except BaseException:
-            self.conn.rollback()
-            raise
-
-    def prior_articles(self, now: datetime, days=30):
+    def prior_articles(self, now, days=30):
         since = utc_naive(now - timedelta(days=days))
-        return self.all("""
-            SELECT DISTINCT a.id, a.url, a.title, na.headline
-            FROM articles a
-            JOIN newspaper_articles na ON a.id = na.article_id
-            JOIN email_deliveries ed ON ed.newspaper_id = na.newspaper_id
-            WHERE ed.status = 'accepted' AND ed.accepted_at >= %s
-            ORDER BY a.id DESC LIMIT 800
-            """, (since,))
+        deliveries = list(self.db.email_deliveries.find(
+            {"status": "accepted", "accepted_at": {"$gte": since}},
+            {"newspaper_id": 1},
+        ))
+        newspaper_ids = [delivery["newspaper_id"] for delivery in deliveries]
+        links = list(self.db.newspaper_articles.find(
+            {"newspaper_id": {"$in": newspaper_ids}},
+            {"article_id": 1},
+        ))
+        article_ids = [link["article_id"] for link in links]
+        articles = list(self.db.articles.find(
+            {"_id": {"$in": article_ids}},
+        ).limit(800))
+        return [{
+            "id": str(article["_id"]),
+            "url": article["url"],
+            "title": article["title"],
+            "headline": article["title"],
+        } for article in articles]
 
-    def upsert_articles(self, articles: list[Article]) -> list[dict]:
+    def upsert_articles(self, articles):
         result = []
-        with self.transaction():
-            for a in articles:
-                url_hash = hashlib.sha256(a.url.encode()).hexdigest()
-                article_id = self.execute("""
-                    INSERT INTO articles (url_hash, url, source, title, excerpt, published_at)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id),
-                        source = %s, title = %s, excerpt = %s, published_at = %s
-                    """, (url_hash, a.url, a.source, a.title, a.excerpt, utc_naive(a.published_at),
-                          a.source, a.title, a.excerpt, utc_naive(a.published_at)))
-                if not article_id:
-                    article_id = self.one("SELECT id FROM articles WHERE url_hash=%s", (url_hash,))["id"]
-                result.append(dict(id=int(article_id), url=a.url, source=a.source, title=a.title,
-                                   excerpt=a.excerpt, published_at=a.published_at))
+        for article in articles:
+            url_hash = hashlib.sha256(article.url.encode()).hexdigest()
+            stored = self.db.articles.find_one_and_update(
+                {"url_hash": url_hash},
+                {"$set": {
+                    "url_hash": url_hash,
+                    "url": article.url,
+                    "source": article.source,
+                    "title": article.title,
+                    "excerpt": article.excerpt,
+                    "published_at": utc_naive(article.published_at),
+                }},
+                upsert=True,
+                return_document=ReturnDocument.AFTER,
+            )
+            result.append({
+                "id": str(stored["_id"]),
+                "url": article.url,
+                "source": article.source,
+                "title": article.title,
+                "excerpt": article.excerpt,
+                "published_at": article.published_at,
+            })
         return result
 
     def issue_for_date(self, issue_date: date):
-        return self.one("SELECT * FROM newspapers WHERE issue_date = %s", (issue_date,))
+        document = self.db.newspapers.find_one({"issue_date": issue_date.isoformat()})
+        return self._document(document)
 
-    def save_issue(self, issue_date: date, subject: str, html: str, text: str, stories: list[Story]):
-        with self.transaction():
-            issue_id = self.execute("""
-                INSERT INTO newspapers (issue_date, issue_key, subject, html_content, text_content, story_count)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                """, (issue_date, str(uuid.uuid4()), subject, html, text, len(stories)))
-            for index, story in enumerate(stories, start=1):
-                for source in story.sources:
-                    self.execute("""
-                        INSERT INTO newspaper_articles (newspaper_id, article_id, story_number, category,
-                            headline, summary, why_it_matters, importance_score)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                        """, (issue_id, source.article_id, index, story.category.value, story.headline,
-                              story.summary, story.why_it_matters, story.importance_score))
+    def save_issue(self, issue_date, subject, html, text, stories):
+        issue_id = ObjectId()
+        self.db.newspapers.insert_one({
+            "_id": issue_id,
+            "issue_date": issue_date.isoformat(),
+            "issue_key": str(uuid.uuid4()),
+            "subject": subject,
+            "html_content": html,
+            "text_content": text,
+            "story_count": len(stories),
+            "generated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        })
+        for index, story in enumerate(stories, start=1):
+            for source in story.sources:
+                self.db.newspaper_articles.insert_one({
+                    "newspaper_id": issue_id,
+                    "article_id": ObjectId(source.article_id),
+                    "story_number": index,
+                    "category": story.category.value,
+                    "headline": story.headline,
+                    "summary": story.summary,
+                    "why_it_matters": story.why_it_matters,
+                    "importance_score": story.importance_score,
+                })
         return self.issue_for_date(issue_date)
 
-    def find_delivery(self, issue_id: int, recipient: str):
-        return self.one("""
-            SELECT * FROM email_deliveries WHERE newspaper_id = %s AND recipient = %s
-            """, (issue_id, recipient))
+    def find_delivery(self, issue_id, recipient):
+        document = self.db.email_deliveries.find_one({
+            "newspaper_id": ObjectId(issue_id),
+            "recipient": recipient,
+        })
+        return self._document(document)
 
-    def get_or_create_delivery(self, issue: dict, recipient: str, sender: str):
+    def get_or_create_delivery(self, issue, recipient, sender):
         existing = self.find_delivery(issue["id"], recipient)
         if existing:
-            # Keep original sender and key, making an ambiguous send retry identical.
             return existing
         key = hashlib.sha256(f'{issue["issue_key"]}:{recipient.casefold()}'.encode()).hexdigest()
-        self.execute("""
-            INSERT INTO email_deliveries (newspaper_id, recipient, sender, idempotency_key)
-            VALUES (%s, %s, %s, %s)
-            """, (issue["id"], recipient, sender, key))
+        self.db.email_deliveries.update_one(
+            {"newspaper_id": ObjectId(issue["id"]), "recipient": recipient},
+            {"$setOnInsert": {
+                "newspaper_id": ObjectId(issue["id"]),
+                "recipient": recipient,
+                "sender": sender,
+                "idempotency_key": key,
+                "status": "pending",
+                "attempts": 0,
+                "first_attempt_at": None,
+                "last_attempt_at": None,
+                "accepted_at": None,
+                "last_error": None,
+                "provider_message_id": None,
+            }},
+            upsert=True,
+        )
         return self.find_delivery(issue["id"], recipient)
 
-    def record_attempt(self, delivery_id: int):
-        self.execute("""
-            UPDATE email_deliveries SET status='pending', attempts=attempts+1,
-                first_attempt_at=COALESCE(first_attempt_at, UTC_TIMESTAMP()),
-                last_attempt_at=UTC_TIMESTAMP(), last_error=NULL WHERE id=%s
-            """, (delivery_id,))
+    def record_attempt(self, delivery_id):
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        delivery = self.db.email_deliveries.find_one({"_id": ObjectId(delivery_id)})
+        first_attempt = delivery["first_attempt_at"] if delivery else None
+        self.db.email_deliveries.update_one(
+            {"_id": ObjectId(delivery_id)},
+            {"$set": {
+                "status": "pending",
+                "first_attempt_at": first_attempt or now,
+                "last_attempt_at": now,
+                "last_error": None,
+            }, "$inc": {"attempts": 1}},
+        )
 
-    def record_accepted(self, delivery_id: int, provider_id: str):
-        self.execute("""
-            UPDATE email_deliveries SET status='accepted', provider_message_id=%s,
-                accepted_at=UTC_TIMESTAMP(), last_error=NULL WHERE id=%s
-            """, (provider_id, delivery_id))
+    def record_accepted(self, delivery_id, provider_id):
+        self.db.email_deliveries.update_one(
+            {"_id": ObjectId(delivery_id)},
+            {"$set": {
+                "status": "accepted",
+                "provider_message_id": provider_id,
+                "accepted_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                "last_error": None,
+            }},
+        )
 
-    def record_failed(self, delivery_id: int, error: str):
-        self.execute("UPDATE email_deliveries SET status='failed', last_error=%s WHERE id=%s",
-                     (error[:255], delivery_id))
+    def record_failed(self, delivery_id, error):
+        self.db.email_deliveries.update_one(
+            {"_id": ObjectId(delivery_id)},
+            {"$set": {"status": "failed", "last_error": error[:255]}},
+        )
 
-    def require_review(self, delivery_id: int):
-        self.execute("""
-            UPDATE email_deliveries SET status='review_required',
-            last_error='Idempotency retry window expired; manually check provider dashboard' WHERE id=%s
-            """, (delivery_id,))
+    def require_review(self, delivery_id):
+        self.db.email_deliveries.update_one(
+            {"_id": ObjectId(delivery_id)},
+            {"$set": {
+                "status": "review_required",
+                "last_error": "Idempotency retry window expired; manually check provider dashboard",
+            }},
+        )

@@ -30,11 +30,8 @@ class Settings:
     resend_api_key: str
     email_from: str
     email_to: str
-    db_host: str
-    db_port: int
+    mongo_uri: str
     db_name: str
-    db_user: str
-    db_password: str
     timezone: ZoneInfo
     schedule_hour: int
     schedule_minute: int
@@ -61,11 +58,8 @@ class Settings:
             resend_api_key=read("RESEND_API_KEY"),
             email_from=read("EMAIL_FROM", "onboarding@resend.dev"),
             email_to=read("EMAIL_TO"),
-            db_host=read("DB_HOST", "mysql"),
-            db_port=number("DB_PORT", 3306, 1, 65535),
+            mongo_uri=read("MONGODB_URI"),
             db_name=read("DB_NAME", "ai_newspaper"),
-            db_user=read("DB_USER", "newspaper_user"),
-            db_password=read("DB_PASSWORD"),
             timezone=ZoneInfo(read("TIMEZONE", "Asia/Kolkata")),
             schedule_hour=number("SCHEDULE_HOUR", 7, 0, 23),
             schedule_minute=number("SCHEDULE_MINUTE", 0, 0, 59),
@@ -89,7 +83,9 @@ class Settings:
 
     def validate_live(self, send: bool) -> None:
         required = {"OPENAI_API_KEY": self.openai_api_key,
-                    "OPENAI_MODEL": self.openai_model, "DB_PASSWORD": self.db_password}
+                    "OPENAI_MODEL": self.openai_model,
+                    "MONGODB_URI": self.mongo_uri,
+                    "DB_NAME": self.db_name}
         if send:
             required.update(RESEND_API_KEY=self.resend_api_key,
                             EMAIL_FROM=self.email_from, EMAIL_TO=self.email_to)

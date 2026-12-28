@@ -67,14 +67,15 @@ def test_no_fallback_when_recent_articles_sufficient():
 
 
 def test_editor_grounding_and_invalid_ids():
-    item = dict(id=7, source="Source", title="Title", url="https://example.com/story",
+    item = dict(id="6b32a1ef3970c418542c80b5", source="Source", title="Title", url="https://example.com/story",
                 excerpt="Description", published_at=NOW)
-    draft = dict(article_ids=[7], category=Category.RESEARCH.value, headline="A study",
+    draft = dict(article_ids=[1], category=Category.RESEARCH.value, headline="A study",
                  summary="Summary", why_it_matters="Useful", importance_score=9)
     stories = validate_selection(EditorialSelection.model_validate({"stories": [draft]}), [item], 12)
     assert stories[0].sources[0].url == item["url"]
+    assert stories[0].sources[0].article_id == item["id"]
     with pytest.raises(ValueError):
-        validate_selection(EditorialSelection.model_validate({"stories": [dict(draft, article_ids=[55])]}),
+        validate_selection(EditorialSelection.model_validate({"stories": [dict(draft, article_ids=[2])]}),
                            [item], 12)
     with pytest.raises(ValueError):
         validate_selection(EditorialSelection.model_validate({"stories": [draft, draft]}), [item], 12)
@@ -241,13 +242,14 @@ def test_concurrent_run_skips_and_no_news_skips(pipeline):
     sender.assert_not_called()
 
 
-def test_database_schema_initialisation_has_four_create_statements():
+def test_database_index_initialisation_creates_expected_indexes():
     from database.connection import initialise_schema
-    connection = MagicMock()
-    cursor = connection.cursor.return_value.__enter__.return_value
-    initialise_schema(connection)
-    assert cursor.execute.call_count == 4
-    assert all("CREATE TABLE IF NOT EXISTS" in call.args[0] for call in cursor.execute.call_args_list)
+    database = MagicMock()
+    initialise_schema(database)
+    assert database.articles.create_index.call_count == 2
+    database.newspapers.create_index.assert_called_once()
+    assert database.newspaper_articles.create_index.call_count == 2
+    assert database.email_deliveries.create_index.call_count == 2
 
 
 def test_email_request_uses_saved_body_and_idempotency(monkeypatch):

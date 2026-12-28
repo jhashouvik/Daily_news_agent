@@ -4,7 +4,7 @@ services:
     build: .
     restart: unless-stopped
     depends_on:
-      mysql:
+      mongo:
         condition: service_healthy
     environment:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
@@ -12,11 +12,8 @@ services:
       RESEND_API_KEY: "${RESEND_API_KEY:-}"
       EMAIL_FROM: "${EMAIL_FROM:-onboarding@resend.dev}"
       EMAIL_TO: "${EMAIL_TO:-}"
-      DB_HOST: "${DB_HOST:-mysql}"
-      DB_PORT: "${DB_PORT:-3306}"
+      MONGODB_URI: "${MONGODB_URI:-mongodb://mongo:27017}"
       DB_NAME: "${DB_NAME:-ai_newspaper}"
-      DB_USER: "${DB_USER:-newspaper_user}"
-      DB_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in your project environment}"
       TIMEZONE: "${TIMEZONE:-Asia/Kolkata}"
       SCHEDULE_HOUR: "${SCHEDULE_HOUR:-7}"
       SCHEDULE_MINUTE: "${SCHEDULE_MINUTE:-0}"
@@ -32,26 +29,23 @@ services:
       SOURCES_FILE: "${SOURCES_FILE:-sources.yaml}"
       PREVIEW_PATH: "${PREVIEW_PATH:-output/newspaper.html}"
     networks: [newspaper]
-  mysql:
-    image: mysql:8.4
+  mongo:
+    image: mongo:8
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3307:3306"
+      - "127.0.0.1:27018:27017"
     environment:
-      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in your project environment}"
-      MYSQL_DATABASE: "${DB_NAME:-ai_newspaper}"
-      MYSQL_USER: "${DB_USER:-newspaper_user}"
-      MYSQL_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in your project environment}"
+      MONGO_INITDB_DATABASE: "${DB_NAME:-ai_newspaper}"
     volumes:
-      - mysql_data:/var/lib/mysql
+      - mongo_data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$$MYSQL_USER" -D "$$MYSQL_DATABASE" -e "SELECT 1" >/dev/null 2>&1']
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null 2>&1"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 40s
+      start_period: 20s
     networks: [newspaper]
 networks:
   newspaper:
 volumes:
-  mysql_data:
+  mongo_data:

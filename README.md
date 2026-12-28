@@ -1,12 +1,12 @@
 # AI Daily Newspaper
 
-An automated, personalized AI news digest. The app collects recent articles from RSS/Atom feeds, filters and edits them into a newspaper, stores issues in MySQL, and can deliver them by email through Resend.
+An automated, personalized AI news digest. The app collects recent articles from RSS/Atom feeds, filters and edits them into a newspaper, stores issues in MongoDB, and can deliver them by email through Resend.
 
 ## Features
 
 - Configurable RSS and Atom feeds in [`sources.yaml`](./sources.yaml).
 - Article filtering, duplicate detection, and AI-assisted summaries.
-- MySQL persistence for articles, daily issues, and email delivery status.
+- MongoDB persistence for articles, daily issues, and email delivery status.
 - Immediate generation, preview, database-check, and scheduled modes.
 - Daily scheduling with a bounded retry window for missed or failed runs.
 
@@ -34,13 +34,13 @@ RESEND_API_KEY=your_resend_api_key
 EMAIL_FROM=onboarding@resend.dev
 EMAIL_TO=you@example.com
 
-DB_PASSWORD=use_a_long_random_app_password
-MYSQL_ROOT_PASSWORD=use_a_different_long_random_root_password
+MONGODB_URI=mongodb://mongo:27017
+DB_NAME=ai_newspaper
 ```
 
 `onboarding@resend.dev` is suitable only for Resend's permitted test recipients. For other recipients, verify a domain with Resend and use a sender on that domain. `EMAIL_TO` must be a single address.
 
-The Compose setup connects the app to MySQL using `DB_HOST=mysql` and `DB_PORT=3306`. MySQL is also published to `127.0.0.1:3307` for tools running on your computer.
+For MongoDB Atlas, set `MONGODB_URI` to the Atlas `mongodb+srv://` connection string. The local Compose setup uses `mongodb://mongo:27017` and persists data in the `mongo_data` volume.
 
 Keep `.env` private and never commit API keys or passwords. The `.env.example` file contains placeholders only.
 
@@ -51,7 +51,7 @@ From the project directory:
 ```powershell
 docker compose config --quiet
 docker compose build agent
-docker compose up -d mysql
+docker compose up -d mongo
 docker compose run --rm agent python main.py --check-db
 ```
 
@@ -84,7 +84,7 @@ The scheduler uses `TIMEZONE`, `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE`. On startu
 docker compose down
 ```
 
-This keeps the MySQL data volume. `docker compose down -v` deletes it.
+This keeps the MongoDB data volume. `docker compose down -v` deletes it.
 
 ## CLI modes
 
@@ -92,8 +92,8 @@ Run a mode in a one-off container with `docker compose run --rm agent python mai
 
 | Mode | Behavior |
 | --- | --- |
-| `--check-db` | Connects to MySQL and initializes the schema. |
-| `--preview` | Generates a live issue without sending email. Requires OpenAI and MySQL. |
+| `--check-db` | Connects to MongoDB and initializes indexes. |
+| `--preview` | Generates a live issue without sending email. Requires OpenAI and MongoDB. |
 | `--run-now` | Generates and sends today's issue immediately. |
 | `--test-send` | Checks up to 72 hours of feed history and sends a fresh test issue on every invocation. |
 | `--sample` | Renders fictional sample content without API or database access. |
@@ -120,14 +120,14 @@ The main settings are in `.env`; values not shown there use defaults from [`conf
 | `OPENAI_MODEL` | Model name available to your OpenAI account. |
 | `RESEND_API_KEY` | Resend API credential for email. |
 | `EMAIL_FROM` / `EMAIL_TO` | Sender and single recipient address. |
-| `DB_PASSWORD` | Password for the app's MySQL user. |
-| `MYSQL_ROOT_PASSWORD` | Separate MySQL root password. |
+| `MONGODB_URI` | Local MongoDB URI or MongoDB Atlas `mongodb+srv://` connection string. |
+| `DB_NAME` | MongoDB database name; defaults to `ai_newspaper`. |
 | `TIMEZONE` | Local timezone used for the issue date and schedule. |
 | `SCHEDULE_HOUR` / `SCHEDULE_MINUTE` | Daily send time in that timezone. |
 | `NEWS_INTERESTS` | Topics used to personalize article selection. |
 | `SOURCES_FILE` | RSS/Atom source configuration; defaults to `sources.yaml`. |
 
-MySQL initializes its users and passwords when its data volume is first created. Changing the password in `.env` later does not update an existing database volume.
+Local Docker MongoDB persists under the `mongo_data` volume. MongoDB Atlas credentials should be stored only in Railway variables or a secret environment file, never in Git.
 
 ## Development
 

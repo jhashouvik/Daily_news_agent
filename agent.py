@@ -41,7 +41,7 @@ def send_saved_issue(settings: Settings, repository: Repository, issue: dict, no
         raise
     # If the process stops before this write, retrying uses the same provider key.
     repository.record_accepted(delivery["id"], provider_id)
-    log.info("Newspaper status stored in MySQL")
+    log.info("Newspaper status stored in MongoDB")
     return "sent"
 
 
@@ -75,7 +75,7 @@ def run_pipeline(settings: Settings, repository: Repository, now: datetime, send
 
             # Persist raw candidates first. Only accepted issues count as delivered.
             stored = repository.upsert_articles(candidates)
-            log.info("Stored %d article records in MySQL", len(stored))
+            log.info("Stored %d article records in MongoDB", len(stored))
             previous_titles = list(dict.fromkeys(row["headline"] for row in prior))
             stories = edit_news(settings, stored, previous_titles)
             if not stories:
@@ -93,7 +93,7 @@ def run_pipeline(settings: Settings, repository: Repository, now: datetime, send
         except OSError:
             if not send:
                 raise
-            log.warning("Could not write preview; saved email remains in MySQL")
+            log.warning("Could not write preview; saved email remains in MongoDB")
 
         if not send:
             log.info("Preview mode — no email sent")
@@ -121,7 +121,7 @@ def run_test_pipeline(settings: Settings, repository: Repository, now: datetime)
             return "no_news"
 
         stored = repository.upsert_articles(candidates)
-        log.info("Stored %d article records in MySQL", len(stored))
+        log.info("Stored %d article records in MongoDB", len(stored))
         stories = edit_news(settings, stored, [])
         if not stories:
             log.info("The AI editor found no suitable stories; no test email sent")

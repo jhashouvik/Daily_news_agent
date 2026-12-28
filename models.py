@@ -40,7 +40,7 @@ class EditorialSelection(BaseModel):
 
 @dataclass(frozen=True)
 class SourceLink:
-    article_id: int
+    article_id: str
     source: str
     title: str
     url: str
