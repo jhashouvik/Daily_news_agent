@@ -12,6 +12,7 @@ sources:
     url: https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
   - name: arXiv AI
     url: https://rss.arxiv.org/rss/cs.AI
+    limit: 8
   - name: Simon Willison
     url: https://simonwillison.net/atom/everything/
 
@@ -37,7 +38,21 @@ sources:
     url: https://aws.amazon.com/blogs/machine-learning/feed/
 
   # Trending
-  - name: Hacker News AI
-    url: https://thehackernews.com/feeds/posts/default/-/artificial%20intelligence?alt=rss
+  # Whole feed, not a single label: AI incidents are often tagged "AI Security" etc.
+  - name: The Hacker News
+    url: https://thehackernews.com/feeds/posts/default?alt=rss
+    ai_only: true
+  - name: BleepingComputer
+    url: https://www.bleepingcomputer.com/feed/
+    ai_only: true
   - name: TechGig AI
     url: https://techgig.com/rss/ai
+
+  # Catch-all: news from any publisher (NDTV, Reuters, Bloomberg, ...), so a big
+  # story is not missed just because its outlet has no feed listed above.
+  - name: Google News - AI
+    url: https://news.google.com/rss/search?q=%22artificial+intelligence%22+OR+%22AI+model%22+when:2d&hl=en-IN&gl=IN&ceid=IN:en
+  - name: Google News - AI companies
+    url: https://news.google.com/rss/search?q=OpenAI+OR+Anthropic+OR+Gemini+OR+DeepSeek+OR+Mistral+when:2d&hl=en-IN&gl=IN&ceid=IN:en
+  - name: Google News - AI incidents and policy
+    url: https://news.google.com/rss/search?q=AI+(hacker+OR+breach+OR+stolen+OR+leak+OR+lawsuit+OR+ban+OR+regulation)+when:2d&hl=en-IN&gl=IN&ceid=IN:en

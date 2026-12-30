@@ -1,5 +1,5 @@
 """Data exchanged between the collector, AI editor and newspaper renderer."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pydantic import BaseModel, ConfigDict
@@ -12,6 +12,7 @@ class Article:
     url: str
     excerpt: str
     published_at: datetime  # timezone-aware UTC
+    coverage: int = field(default=1, compare=False)  # distinct outlets reporting the event
 
 
 class Category(str, Enum):
@@ -19,6 +20,7 @@ class Category(str, Enum):
     MODELS = "Models & Product Launches"
     RESEARCH = "Research Spotlight"
     TOOLS = "Developer Tools & Frameworks"
+    SECURITY = "AI Security & Safety"
     INDUSTRY = "Industry Updates"
 
 

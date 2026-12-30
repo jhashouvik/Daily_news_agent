@@ -15,7 +15,7 @@ from sample import sample_stories, SAMPLE_DATE
 from scheduler import is_due
 from services.ai_editor import validate_selection
 from services.email_service import EmailError
-from services.news_collector import canonical_url, parse_feed
+from services.news_collector import AI_TERMS, canonical_url, parse_feed
 from services.news_filter import select_candidates
 from services.newspaper_generator import render_newspaper
 
@@ -349,3 +349,58 @@ def test_email_request_uses_saved_body_and_idempotency(monkeypatch):
     request.return_value = httpx.Response(403, json={"message":"bad sender"})
     with pytest.raises(EmailError):
         email_service.send_email("test-key", delivery, issue)
+
+
+def test_widely_reported_story_survives_the_candidate_cap():
+    topics = ["Tuning vector indexes", "Prompt caching explained", "Robotics simulation basics",
+              "Edge inference guide", "Speech synthesis tutorial"]
+    filler = [Article("blog", title, f"https://x.com/{i}", "", NOW) for i, title in enumerate(topics)]
+    reports = [
+        Article("NDTV", "Google says hacker stole code of Gemini 4 Hydrogen and Carbon", "https://n.com/1", "", NOW),
+        Article("THN", "Google Confirms Hackers Stole Gemini 4 AI Model Code", "https://t.com/1", "", NOW),
+        Article("CBC", "Google says hacker stole code of 2 Gemini AI models in breach", "https://c.com/1", "", NOW),
+    ]
+    results = select_candidates(filler + reports, [], NOW, 36, 1, 3)
+    assert results[0].source == "NDTV" and results[0].coverage == 3
+    assert results[1].source == "THN"
+
+
+def test_aggregator_entries_use_real_publisher():
+    feed = b"""<rss version="2.0"><channel><title>News</title>
+    <item><title>Model code stolen - NDTV</title><link>https://news.google.com/rss/articles/abc</link>
+    <source url="https://www.ndtv.com">NDTV</source>
+    <pubDate>Sat, 19 Dec 2026 20:00:00 GMT</pubDate></item></channel></rss>"""
+    result = parse_feed(feed, "Google News - AI", NOW, 24)[0]
+    assert (result.source, result.title) == ("NDTV", "Model code stolen")
+
+
+def test_ai_keyword_filter():
+    assert AI_TERMS.search("Hackers stole Gemini code")
+    assert not AI_TERMS.search("Maintainers said the router is vulnerable")
+
+
+@pytest.mark.parametrize("status, expected_runs", [("sent", 1), ("no_news", 4), ("busy", 10)])
+def test_scheduler_limits_runs_per_day(monkeypatch, tmp_path, status, expected_runs):
+    jobs = {}
+
+    class FakeScheduler:
+        running = False
+
+        def __init__(self, timezone):
+            pass
+
+        def add_job(self, function, trigger, **kwargs):
+            jobs[kwargs["id"]] = function
+
+        def start(self):
+            for _ in range(9):
+                jobs["recover_today"]()
+
+    run = Mock(return_value=status)
+    monkeypatch.setattr(scheduler_module, "BlockingScheduler", FakeScheduler)
+    monkeypatch.setattr(scheduler_module, "is_due", lambda settings, now: True)
+    monkeypatch.setattr(scheduler_module, "run_agent", run)
+
+    scheduler_module.start_scheduler(make_settings(tmp_path))
+
+    assert run.call_count == expected_runs
