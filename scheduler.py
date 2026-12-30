@@ -8,6 +8,9 @@ from agent import run_agent, run_retention_cleanup
 from config import Settings
 
 log = logging.getLogger(__name__)
+# Attempts per day, first run included. Failed or empty runs may call the AI, so keep it bounded.
+MAX_DAILY_ATTEMPTS = 4
+FINISHED = {"sent", "already_sent", "review_required"}
 
 
 def is_due(settings: Settings, now: datetime) -> bool:
@@ -18,12 +21,24 @@ def is_due(settings: Settings, now: datetime) -> bool:
 
 
 def start_scheduler(settings: Settings) -> None:
+    # Held in memory only; after a restart MongoDB still prevents a duplicate send.
+    today = {"date": None, "finished": False, "attempts": 0}
+
     def check_today():
         now = datetime.now(timezone.utc)
         if not is_due(settings, now):
             return
+        date = now.astimezone(settings.timezone).date()
+        if today["date"] != date:
+            today.update(date=date, finished=False, attempts=0)
+        if today["finished"] or today["attempts"] >= MAX_DAILY_ATTEMPTS:
+            return
+        today["attempts"] += 1
         try:
-            run_agent(settings, send=True, now=now)
+            status = run_agent(settings, send=True, now=now)
+            today["finished"] = status in FINISHED
+            if status == "busy":
+                today["attempts"] -= 1
         except Exception:
             # A failed API/DB call must not terminate the long-running scheduler.
             log.exception("Scheduled workflow failed; recovery check will retry within today's catch-up window")

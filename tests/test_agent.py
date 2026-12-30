@@ -377,3 +377,30 @@ def test_aggregator_entries_use_real_publisher():
 def test_ai_keyword_filter():
     assert AI_TERMS.search("Hackers stole Gemini code")
     assert not AI_TERMS.search("Maintainers said the router is vulnerable")
+
+
+@pytest.mark.parametrize("status, expected_runs", [("sent", 1), ("no_news", 4), ("busy", 10)])
+def test_scheduler_limits_runs_per_day(monkeypatch, tmp_path, status, expected_runs):
+    jobs = {}
+
+    class FakeScheduler:
+        running = False
+
+        def __init__(self, timezone):
+            pass
+
+        def add_job(self, function, trigger, **kwargs):
+            jobs[kwargs["id"]] = function
+
+        def start(self):
+            for _ in range(9):
+                jobs["recover_today"]()
+
+    run = Mock(return_value=status)
+    monkeypatch.setattr(scheduler_module, "BlockingScheduler", FakeScheduler)
+    monkeypatch.setattr(scheduler_module, "is_due", lambda settings, now: True)
+    monkeypatch.setattr(scheduler_module, "run_agent", run)
+
+    scheduler_module.start_scheduler(make_settings(tmp_path))
+
+    assert run.call_count == expected_runs

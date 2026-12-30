@@ -3,7 +3,7 @@ import argparse
 from datetime import datetime, timezone
 import logging
 
-from agent import run_agent, run_test_send
+from agent import run_agent, run_retention_cleanup, run_test_send
 from config import Settings
 from database.connection import database_session, initialise_schema
 from sample import SAMPLE_DATE, sample_stories
@@ -18,6 +18,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="AI Daily Newspaper Agent")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--run-now", action="store_true", help="Generate and send today's issue immediately")
+    modes.add_argument("--cron", action="store_true",
+                       help="Send today's issue, clean up on the configured day, then exit (for cron jobs)")
     modes.add_argument("--test-send", action="store_true",
                        help="Generate a fresh issue from current feeds and send a test email")
     modes.add_argument("--preview", action="store_true", help="Generate and save today's live issue without emailing")
@@ -44,6 +46,12 @@ def main() -> int:
         if args.test_send:
             status = run_test_send(settings)
             return 0 if status == "test_sent" else 1
+        if args.cron:
+            status = run_agent(settings, send=True)
+            local = datetime.now(settings.timezone)
+            if local.strftime("%a").lower() == settings.retention_cleanup_day_of_week:
+                run_retention_cleanup(settings)
+            return 1 if status == "review_required" else 0
         if args.run_now or args.preview:
             status = run_agent(settings, send=not args.preview)
             return 1 if status == "review_required" else 0
