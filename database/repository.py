@@ -102,6 +102,7 @@ class Repository:
                 "title": article.title,
                 "excerpt": article.excerpt,
                 "published_at": article.published_at,
+                "coverage": article.coverage,
             })
         return result
 

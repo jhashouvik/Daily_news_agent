@@ -1,5 +1,6 @@
 """Command-line entrypoint for the AI Daily Newspaper Agent."""
 import argparse
+from datetime import datetime, timezone
 import logging
 
 from agent import run_agent, run_test_send
@@ -7,6 +8,7 @@ from config import Settings
 from database.connection import database_session, initialise_schema
 from sample import SAMPLE_DATE, sample_stories
 from scheduler import start_scheduler
+from services.news_collector import collect_articles
 from services.newspaper_generator import render_newspaper, write_preview
 
 log = logging.getLogger(__name__)
@@ -20,6 +22,7 @@ def main() -> int:
                        help="Generate a fresh issue from current feeds and send a test email")
     modes.add_argument("--preview", action="store_true", help="Generate and save today's live issue without emailing")
     modes.add_argument("--sample", action="store_true", help="Render fictional sample without API or database access")
+    modes.add_argument("--check-feeds", action="store_true", help="Fetch every feed and report counts; no AI, database or email")
     modes.add_argument("--check-db", action="store_true", help="Connect to MongoDB and initialise indexes")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO,
@@ -34,6 +37,9 @@ def main() -> int:
             _, html, _ = render_newspaper(SAMPLE_DATE, sample_stories(), sample=True)
             write_preview(settings.preview_path, html)
             log.info("Offline sample saved: %s", settings.preview_path)
+            return 0
+        if args.check_feeds:
+            collect_articles(settings, datetime.now(timezone.utc))
             return 0
         if args.test_send:
             status = run_test_send(settings)

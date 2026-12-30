@@ -93,6 +93,7 @@ Run a mode in a one-off container with `docker compose run --rm agent python mai
 
 | Mode | Behavior |
 | --- | --- |
+| `--check-feeds` | Fetches every feed and logs entry counts and failures. No OpenAI, MongoDB or email. |
 | `--check-db` | Connects to MongoDB and initializes indexes. |
 | `--preview` | Generates a live issue without sending email. Requires OpenAI and MongoDB. |
 | `--run-now` | Generates and sends today's issue immediately. |
@@ -110,6 +111,8 @@ docker compose run --build --rm --no-deps agent python -c "from datetime import 
 ```
 
 The output reports matching entry counts per source. A source may be reachable but have no entries inside the configured time window. This check does not create or send a newspaper.
+
+Per-source options: `ai_only: true` keeps only AI-related entries from a broad feed, and `limit` overrides `MAX_PER_SOURCE`. The Google News entries are a catch-all for publishers without their own feed; their links go through news.google.com and their excerpts are little more than the headline.
 
 ## Configuration
 

@@ -12,6 +12,7 @@ class Article:
     url: str
     excerpt: str
     published_at: datetime  # timezone-aware UTC
+    coverage: int = 1  # distinct outlets reporting the same event
 
 
 class Category(str, Enum):
@@ -19,6 +20,7 @@ class Category(str, Enum):
     MODELS = "Models & Product Launches"
     RESEARCH = "Research Spotlight"
     TOOLS = "Developer Tools & Frameworks"
+    SECURITY = "AI Security & Safety"
     INDUSTRY = "Industry Updates"
 
 

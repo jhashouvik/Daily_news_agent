@@ -2,6 +2,7 @@
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 import logging
+import re
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -16,6 +17,10 @@ from models import Article
 log = logging.getLogger(__name__)
 MAX_FEED_BYTES = 6 * 1024 * 1024
 USER_AGENT = "AI-Daily-Newspaper/1.0 (personal RSS reader)"
+# Used by sources marked ai_only, i.e. broad feeds that also carry unrelated news.
+AI_TERMS = re.compile(
+    r"\b(AI|A\.I\.|artificial intelligence|machine learning|LLMs?|GPT[\w.-]*|OpenAI|Anthropic|"
+    r"Claude|Gemini|Copilot|DeepSeek|Mistral|agentic|chatbots?)\b", re.IGNORECASE)
 
 
 def plain_text(value: str, limit: int) -> str:
@@ -61,7 +66,12 @@ def parse_feed(data: bytes, source: str, now: datetime, hours: int) -> list[Arti
         excerpt = plain_text(entry.get("summary", "") or entry.get("description", ""), 1800)
         if not url or not title:
             continue
-        seen.append(Article(source, title, url, excerpt, published))
+        # Aggregators (Google News) name the real publisher and repeat it in the title.
+        name = source
+        publisher = plain_text((entry.get("source") or {}).get("title", ""), 190)
+        if publisher and title.endswith(f" - {publisher}"):
+            name, title = publisher, title[:-len(publisher) - 3]
+        seen.append(Article(name, title, url, excerpt, published))
     return sorted(seen, key=lambda article: article.published_at, reverse=True)
 
 
@@ -111,7 +121,9 @@ def collect_articles(settings: Settings, now: datetime) -> list[Article]:
                 continue
             try:
                 articles = parse_feed(download_feed(client, url), name, now, settings.fallback_hours)
-                groups.append(articles[:settings.max_per_source])
+                if source.get("ai_only"):
+                    articles = [a for a in articles if AI_TERMS.search(f"{a.title} {a.excerpt}")]
+                groups.append(articles[:int(source.get("limit", settings.max_per_source))])
                 succeeded += 1
                 log.info("%s: %d matching entries", name, len(articles))
             except (httpx.HTTPError, ValueError, OSError) as exc:
